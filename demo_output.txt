@@ -1,0 +1,84 @@
+
+================================================================
+1. Consistent hashing: 3 nodes, replication factor 2
+================================================================
+  user:101  -> primary node-C  replica ['node-B']
+  user:102  -> primary node-B  replica ['node-A']
+  user:103  -> primary node-A  replica ['node-B']
+  user:104  -> primary node-B  replica ['node-C']
+  user:105  -> primary node-C  replica ['node-B']
+  user:106  -> primary node-A  replica ['node-C']
+  keys per node: {'node-A': 3, 'node-B': 5, 'node-C': 4}
+
+================================================================
+2. Transparency: the user just calls get()
+================================================================
+  store.get('user:103') -> {'name': 'Charlie'}
+  (which node answered, replicas, failover and caching are hidden)
+
+================================================================
+3. Cache layer (LRU, capacity 3, TTL 30 s)
+================================================================
+  get(user:101) -> cache MISS (read from node)  cache = ['user:101']
+  get(user:102) -> cache MISS (read from node)  cache = ['user:101', 'user:102']
+  get(user:101) -> cache HIT   cache = ['user:102', 'user:101']
+  get(user:103) -> cache MISS (read from node)  cache = ['user:102', 'user:101', 'user:103']
+  get(user:104) -> cache MISS (read from node)  cache = ['user:101', 'user:103', 'user:104']
+  user:102 was evicted: it was the least recently used when user:104 arrived
+  after 31 s, get(user:104) -> MISS (expired), reloaded from its node. hits=1 misses=5
+
+================================================================
+4. Node join: node-D joins the cluster
+================================================================
+  user:101  -> primary node-C  replica ['node-D']
+  user:102  -> primary node-B  replica ['node-D']
+  user:103  -> primary node-D  replica ['node-A']
+  user:104  -> primary node-D  replica ['node-B']
+  user:105  -> primary node-C  replica ['node-D']
+  user:106  -> primary node-A  replica ['node-C']
+  primary owner changed for 2 of 6 keys: ['user:103', 'user:104']
+  copies moved: 5 of 12, all of them onto node-D; no copy moved between the old nodes
+
+================================================================
+4b. Why it matters: 10,000 keys, 4 -> 5 nodes
+================================================================
+  consistent hashing:  2186 keys moved (21.9%)  ~ ideal 1/5 = 20%
+  naive hash % N    :  7963 keys moved (79.6%)
+
+================================================================
+5. Node leave: node-B leaves gracefully
+================================================================
+  user:101  -> primary node-C  replica ['node-D']
+  user:102  -> primary node-D  replica ['node-A']
+  user:103  -> primary node-D  replica ['node-A']
+  user:104  -> primary node-D  replica ['node-C']
+  user:105  -> primary node-C  replica ['node-D']
+  user:106  -> primary node-A  replica ['node-C']
+  copies moved: 2; all keys still readable: True
+
+================================================================
+6. Failure: node-A crashes
+================================================================
+  get(user:101) -> {'name': 'Alice'}
+  get(user:102) -> {'name': 'Bob'}
+  get(user:103) -> {'name': 'Charlie'}
+  get(user:104) -> {'name': 'Diana'}
+  get(user:105) -> {'name': 'Eve'}
+  get(user:106) -> {'name': 'Frank'}
+  every key had a replica on a live node, so the failure is invisible to the user
+
+================================================================
+6b. Second failure: node-C crashes too (only node-D is up)
+================================================================
+  get(user:101) -> {'name': 'Alice'}
+  get(user:102) -> {'name': 'Bob'}
+  get(user:103) -> {'name': 'Charlie'}
+  get(user:104) -> {'name': 'Diana'}
+  get(user:105) -> {'name': 'Eve'}
+  get(user:106) -> UNAVAILABLE ('user:106' is unavailable: all its replicas are down)
+  limited availability: keys with a replica on node-D are still served, the rest wait for recovery
+
+================================================================
+6c. Recovery: node-A and node-C come back
+================================================================
+  all keys readable again: True
